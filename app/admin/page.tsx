@@ -252,13 +252,61 @@ function Login({ onLogin }: { onLogin: () => void }) {
   );
 }
 
+// ── Address → map pin (OpenStreetMap search, no coordinates to type) ──────
+type Pin = { lat: number; lng: number; label: string };
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+async function geocode(queries: string[]): Promise<Pin | null> {
+  const qs = queries.map(s => s.trim()).filter((s, i, a) => s && a.indexOf(s) === i);
+  for (let i = 0; i < qs.length; i++) {
+    if (i > 0) await wait(1100); // be polite to the free service
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(qs[i])}`);
+      const j = await r.json();
+      if (j?.[0]) return { lat: parseFloat(j[0].lat), lng: parseFloat(j[0].lon), label: j[0].display_name as string };
+    } catch { /* try the next query */ }
+  }
+  return null;
+}
+
+function addressQueries(address: string, name: string, area: string) {
+  const delhi = /delhi/i.test(address) ? "" : ", Delhi";
+  return [address, `${address}${delhi}`, `${name}, ${area}, Delhi`];
+}
+
+function LocationRow({ pin, busy, onFind }: { pin: Pin | null; busy: boolean; onFind: () => void }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 16px", minHeight: 44 }}>
+      <div style={{ flex: 1, minWidth: 0, fontSize: 13, color: pin ? T.text : T.textSecondary, lineHeight: 1.4 }}>
+        {busy ? "Finding the address…" : pin ? <>📍 {pin.label}</> : "Pin is set automatically from the address when you save."}
+      </div>
+      {pin && !busy && (
+        <a href={`https://www.google.com/maps?q=${pin.lat},${pin.lng}`} target="_blank" rel="noreferrer" style={{ fontSize: 13, color: T.gold, textDecoration: "none", flexShrink: 0 }}>Check</a>
+      )}
+      <AppleButton variant="tinted" onClick={onFind} style={{ padding: "6px 12px", fontSize: 13, flexShrink: 0 }}>Find</AppleButton>
+    </div>
+  );
+}
+
 // ── Gallery form ───────────────────────────────────────────────────────────
 function GalleryForm({ initial, onSave, onCancel }: { initial: Gallery; onSave: (g: Gallery) => void; onCancel: () => void }) {
   const [g, setG] = useState(initial);
+  const [pin, setPin] = useState<Pin | null>(initial.lat && initial.lng ? { lat: initial.lat, lng: initial.lng, label: "Saved location" } : null);
+  const [busy, setBusy] = useState(false);
   const f = (k: keyof Gallery) => (v: string) => setG(p => ({ ...p, [k]: v }));
-  const save = () => {
+  const find = async () => {
+    if (!g.address) { alert("Enter the address first"); return null; }
+    setBusy(true);
+    const found = await geocode(addressQueries(g.address, g.name, g.area));
+    setBusy(false); setPin(found);
+    if (!found) alert("Couldn't find that address. Add more detail (street, area, city, pincode) and try again.");
+    return found;
+  };
+  const save = async () => {
     if (!g.name || !g.area || !g.address) return alert("Name, area and address required");
-    onSave({ ...g, id: g.id || slug(g.name), lat: Number(g.lat), lng: Number(g.lng) });
+    const p = pin ?? await find();
+    if (!p) return;
+    onSave({ ...g, id: g.id || slug(g.name), lat: p.lat, lng: p.lng });
   };
   return (
     <div style={{ background: T.surface, backdropFilter: T.blur, WebkitBackdropFilter: T.blur, borderRadius: 16, border: `1px solid ${T.border}`, padding: 20, marginBottom: 20 }}>
@@ -266,11 +314,8 @@ function GalleryForm({ initial, onSave, onCancel }: { initial: Gallery; onSave: 
       <FieldGroup label="Gallery Info">
         <Field label="Name" value={g.name} onChange={f("name")} />
         <Field label="Area" value={g.area} onChange={f("area")} placeholder="Lodi Colony" />
-        <Field label="Address" value={g.address} onChange={f("address")} placeholder="Full address" />
-      </FieldGroup>
-      <FieldGroup label="Location">
-        <Field label="Latitude" type="number" value={g.lat} onChange={f("lat")} />
-        <Field label="Longitude" type="number" value={g.lng} onChange={f("lng")} />
+        <Field label="Address" value={g.address} onChange={v => { f("address")(v); setPin(null); }} placeholder="Full address" />
+        <LocationRow pin={pin} busy={busy} onFind={find} />
       </FieldGroup>
       <FieldGroup label="Contact">
         <Field label="Instagram" value={g.instagram} onChange={f("instagram")} placeholder="@handle" />
@@ -292,14 +337,34 @@ function ShowForm({ initial, onSave, onCancel }: { initial: Show; onSave: (s: Sh
   const [mediumsStr, setMediumsStr] = useState(initial.mediums.join(", "));
   const [openDaysStr, setOpenDaysStr] = useState(initial.open_days.join(", "));
   const [photosStr, setPhotosStr] = useState(initial.photos.join(", "));
+  const toHM = (n: number | null) => n === null || n === undefined ? "" : `${String(Math.floor(n)).padStart(2, "0")}:${String(Math.round((n % 1) * 60)).padStart(2, "0")}`;
+  const fromHM = (s: string) => { const m = s.match(/^(\d{1,2}):(\d{2})$/); return m ? Number(m[1]) + Number(m[2]) / 60 : null; };
+  const [fromStr, setFromStr] = useState(toHM(initial.open_from));
+  const [toStr, setToStr] = useState(toHM(initial.open_to));
+  const [pin, setPin] = useState<Pin | null>(initial.lat && initial.lng ? { lat: initial.lat, lng: initial.lng, label: "Saved location" } : null);
+  const [busy, setBusy] = useState(false);
   const f = (k: keyof Show) => (v: string) => setSh(p => ({ ...p, [k]: v }));
-  const save = () => {
+  const find = async () => {
+    if (!sh.address) { alert("Enter the address first"); return null; }
+    setBusy(true);
+    const found = await geocode(addressQueries(sh.address, sh.gallery, sh.area));
+    setBusy(false); setPin(found);
+    if (!found) alert("Couldn't find that address. Add more detail (street, area, city, pincode) and try again.");
+    return found;
+  };
+  const save = async () => {
     if (!sh.title || !sh.gallery) return alert("Title and gallery required");
+    if (!sh.start || !sh.end) return alert("Start and end dates required");
+    if (sh.end < sh.start) return alert("The end date is before the start date");
+    const from = fromHM(fromStr), to = fromHM(toStr);
+    if (from !== null && to !== null && to <= from) return alert("Closing time must be after opening time (for example 11:00 to 18:00)");
+    if (sh.end < new Date().toISOString().slice(0, 10) && !confirm("This show's end date has already passed, so it won't appear on the map. Save anyway?")) return;
+    const p = pin ?? await find();
+    if (!p) return;
     onSave({
       ...sh, id: sh.id || slug(sh.title + "-" + sh.gallery),
-      lat: Number(sh.lat), lng: Number(sh.lng),
-      open_from: sh.open_from ? Number(sh.open_from) : null,
-      open_to: sh.open_to ? Number(sh.open_to) : null,
+      lat: p.lat, lng: p.lng,
+      open_from: from, open_to: to,
       artists: arrField(artistsStr), mediums: arrField(mediumsStr),
       open_days: arrField(openDaysStr), photos: arrField(photosStr),
     });
@@ -314,9 +379,8 @@ function ShowForm({ initial, onSave, onCancel }: { initial: Show; onSave: (s: Sh
         <Field label="Instagram" value={sh.instagram} onChange={f("instagram")} placeholder="@gallery" />
       </FieldGroup>
       <FieldGroup label="Location">
-        <Field label="Address" value={sh.address} onChange={f("address")} />
-        <Field label="Latitude" type="number" value={sh.lat} onChange={f("lat")} />
-        <Field label="Longitude" type="number" value={sh.lng} onChange={f("lng")} />
+        <Field label="Address" value={sh.address} onChange={v => { f("address")(v); setPin(null); }} placeholder="Full address with city" />
+        <LocationRow pin={pin} busy={busy} onFind={find} />
       </FieldGroup>
       <FieldGroup label="Artists & Medium">
         <Field label="Artists" value={artistsStr} onChange={setArtistsStr} placeholder="One, Two, Three" />
@@ -329,8 +393,8 @@ function ShowForm({ initial, onSave, onCancel }: { initial: Show; onSave: (s: Sh
       </FieldGroup>
       <FieldGroup label="Hours">
         <Field label="Open days" value={openDaysStr} onChange={setOpenDaysStr} placeholder="Tue,Wed,Thu,Fri,Sat" />
-        <Field label="Opens at" type="number" value={sh.open_from ?? ""} onChange={f("open_from")} placeholder="11" />
-        <Field label="Closes at" type="number" value={sh.open_to ?? ""} onChange={f("open_to")} placeholder="18" />
+        <Field label="Opens at" type="time" value={fromStr} onChange={setFromStr} />
+        <Field label="Closes at" type="time" value={toStr} onChange={setToStr} />
         <Field label="Entry" value={sh.entry} onChange={f("entry")} placeholder="Free / ₹200" />
       </FieldGroup>
       <FieldGroup label="Details">
