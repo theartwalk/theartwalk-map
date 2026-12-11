@@ -440,7 +440,7 @@ export default function AdminPage() {
   const sb = getSupabase();
 
   const saveShow = async (sh: Show) => {
-    const { error } = await sb.from("events").upsert(sh as any);
+    const { error } = await sb.from("events").upsert({ ...sh, gallery_id: sh.gallery_id || null } as any);
     if (error) return alert(error.message);
     flash("Show saved"); setShowForm(null); load();
   };
