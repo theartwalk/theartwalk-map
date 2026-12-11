@@ -94,8 +94,8 @@ export function fromSupabase(events: Row[], galleries: Row[], walks: Row[]): App
       title, artists: arr(e.artists), mediums,
       start, end: end < start ? start : end, openingAt,
       openDays: str(e.open_days) ? parseDays(str(e.open_days)) : hoursText?.days ?? [2, 3, 4, 5, 6, 0],
-      openFrom: str(e.open_from) ? parseHour(str(e.open_from), 11) : hoursText?.from ?? 11,
-      openTo: str(e.open_to) ? parseHour(str(e.open_to), 19) : hoursText?.to ?? 19,
+      openFrom: typeof e.open_from === "number" ? e.open_from : str(e.open_from) ? parseHour(str(e.open_from), 11) : hoursText?.from ?? 11,
+      openTo: typeof e.open_to === "number" ? e.open_to : str(e.open_to) ? parseHour(str(e.open_to), 19) : hoursText?.to ?? 19,
       entry: str(e.price) || str(e.entry) || "Free", about: str(e.description) || str(e.about),
       photos, photoCredit: str(e.photo_credit)
     });
