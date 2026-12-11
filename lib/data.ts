@@ -3,11 +3,12 @@ import { MEDIUMS } from "./types";
 import { AREAS } from "./areas";
 import { getSheetData, list, normDateTime, parseDays, parseHour, parseHoursText, photoUrl } from "./sheet";
 import { sampleData } from "@/data/sample";
-import { SUPABASE_ANON_KEY, SUPABASE_URL, supabaseConfigured } from "./supabase";
+import { SUPABASE_URL } from "./supabase";
 
 /**
  * Where the map's shows come from, in order:
- * 1. Supabase (the `events`, `galleries` and `walks` tables) when NEXT_PUBLIC_SUPABASE_URL is set.
+ * 1. Supabase (the `events`, `galleries` and `walks` tables) when NEXT_PUBLIC_SUPABASE_URL and a key are set.
+ *    The key can be the classic anon key or the new publishable key (sb_publishable_...).
  * 2. The Google Sheet when SHEET_ID is set.
  * 3. The built-in sample data.
  * Results are cached for five minutes.
@@ -15,11 +16,15 @@ import { SUPABASE_ANON_KEY, SUPABASE_URL, supabaseConfigured } from "./supabase"
 const REVALIDATE_SECONDS = 300;
 type Row = Record<string, unknown>;
 
+const DATA_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
+const dataConfigured = !!(SUPABASE_URL && DATA_KEY);
+
 async function rest(path: string): Promise<Row[]> {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` },
-    next: { revalidate: REVALIDATE_SECONDS }
-  });
+  // New-style publishable keys are not JWTs, so they go in the apikey header only.
+  const headers: Record<string, string> = DATA_KEY.startsWith("sb_")
+    ? { apikey: DATA_KEY }
+    : { apikey: DATA_KEY, Authorization: `Bearer ${DATA_KEY}` };
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { headers, next: { revalidate: REVALIDATE_SECONDS } });
   if (!res.ok) throw new Error(`Supabase ${path.split("?")[0]} returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return res.json();
 }
@@ -64,9 +69,10 @@ export function fromSupabase(events: Row[], galleries: Row[], walks: Row[]): App
   const mediumOf = new Map(MEDIUMS.map(m => [m.toLowerCase(), m as string]));
 
   for (const e of events) {
-    if (e.show_on_map === false) continue;
-    const id = str(e.id), title = str(e.title), venue = str(e.venue);
-    const start = isoDate(e.date), end = isoDate(e.end_date) || start;
+    if (e.show_on_map === false || e.published === false) continue;
+    // Accepts both the original column names and the admin panel's (gallery/start/end/about/entry).
+    const id = str(e.id), title = str(e.title), venue = str(e.venue) || str(e.gallery);
+    const start = isoDate(e.date) || isoDate(e.start), end = isoDate(e.end_date) || isoDate(e.end) || start;
     if (!id || !title || !start) continue;
     const gal = galleryByName.get(key(venue)) ?? galleries.find(g => key(venue).includes(key(str(g.name))) && str(g.name).length > 3);
     const area = areaFor(str(e.area), str(gal?.area)) ?? (str(e.area) || str(gal?.area) || "Delhi");
@@ -83,14 +89,14 @@ export function fromSupabase(events: Row[], galleries: Row[], walks: Row[]): App
     const openingAt = normDateTime(str(e.opening_at)) || (/opening/i.test(type) && time ? `${start}T${time}` : "");
 
     shows.push({
-      id, galleryId: str(gal?.id) || key(venue), gallery: venue || str(gal?.name), area, address: str(e.address) || str(gal?.address),
-      lat, lng, instagram: str(gal?.instagram),
+      id, galleryId: str(gal?.id) || str(e.gallery_id) || key(venue), gallery: venue || str(gal?.name), area, address: str(e.address) || str(gal?.address),
+      lat, lng, instagram: str(e.instagram) || str(gal?.instagram),
       title, artists: arr(e.artists), mediums,
       start, end: end < start ? start : end, openingAt,
       openDays: str(e.open_days) ? parseDays(str(e.open_days)) : hoursText?.days ?? [2, 3, 4, 5, 6, 0],
       openFrom: str(e.open_from) ? parseHour(str(e.open_from), 11) : hoursText?.from ?? 11,
       openTo: str(e.open_to) ? parseHour(str(e.open_to), 19) : hoursText?.to ?? 19,
-      entry: str(e.price) || "Free", about: str(e.description),
+      entry: str(e.price) || str(e.entry) || "Free", about: str(e.description) || str(e.about),
       photos, photoCredit: str(e.photo_credit)
     });
     if (openingAt) artEvents.push({ id: `opening-${id}`, type: "Opening night", showId: id, walkId: "", startsAt: openingAt, note: "" });
@@ -105,7 +111,7 @@ export function fromSupabase(events: Row[], galleries: Row[], walks: Row[]): App
 }
 
 export async function getData(): Promise<AppData> {
-  if (!supabaseConfigured) return getSheetData();
+  if (!dataConfigured) return getSheetData();
   try {
     const [events, galleries, walks] = await Promise.all([
       rest("events?select=*"),
