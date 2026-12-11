@@ -253,8 +253,58 @@ function Login({ onLogin }: { onLogin: () => void }) {
 }
 
 // ── Address → map pin (OpenStreetMap search, no coordinates to type) ──────
-type Pin = { lat: number; lng: number; label: string };
+type Pin = { lat: number; lng: number; label: string; src?: "link" };
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+// Pulls the exact pin out of a Google Maps link (long links directly, short links via /api/resolve-map).
+function coordsFromUrl(u: string): Pin | null {
+  const m = u.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || u.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || u.match(/[?&](?:q|ll|query|destination)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/);
+  if (!m) return null;
+  const name = u.match(/\/place\/([^/@?]+)/)?.[1];
+  let label = "Google Maps link";
+  try { if (name) label = decodeURIComponent(name.replace(/\+/g, " ")); } catch { /* keep default */ }
+  return { lat: parseFloat(m[1]), lng: parseFloat(m[2]), label, src: "link" };
+}
+async function pinFromMapsLink(link: string): Promise<Pin | null> {
+  const direct = coordsFromUrl(link);
+  if (direct) return direct;
+  if (!/^https:\/\//.test(link)) return null;
+  try {
+    const r = await fetch(`/api/resolve-map?url=${encodeURIComponent(link)}`);
+    const j = await r.json();
+    return j?.url ? coordsFromUrl(j.url) : null;
+  } catch { return null; }
+}
+
+function MapLinkRow({ onPin }: { onPin: (p: Pin) => void }) {
+  const [link, setLink] = useState("");
+  const [state, setState] = useState<"" | "busy" | "bad">("");
+  const change = async (v: string) => {
+    setLink(v);
+    if (!/^https?:\/\//.test(v.trim())) { setState(""); return; }
+    setState("busy");
+    const p = await pinFromMapsLink(v.trim());
+    if (p) { setState(""); onPin(p); } else setState("bad");
+  };
+  return (
+    <div style={{ borderBottom: `1px solid ${T.separator}` }}>
+      <div style={{ display: "flex", alignItems: "center", padding: "0 16px", minHeight: 44 }}>
+        <label style={{ fontSize: 15, color: T.textSecondary, minWidth: 110, flexShrink: 0 }}>Google Maps</label>
+        <input
+          value={link}
+          onChange={e => change(e.target.value)}
+          placeholder="Paste the share link"
+          style={{ flex: 1, border: "none", background: "transparent", color: T.text, fontSize: 15, fontFamily: "inherit", textAlign: "right", outline: "none", padding: "11px 0", minWidth: 0 }}
+        />
+      </div>
+      {state && (
+        <div style={{ padding: "0 16px 10px", fontSize: 12, color: state === "bad" ? T.red : T.textSecondary, textAlign: "right" }}>
+          {state === "busy" ? "Reading the link…" : "Couldn't read a location from that link. Open the place in Google Maps, tap Share, and paste that link."}
+        </div>
+      )}
+    </div>
+  );
+}
 
 async function geocode(queries: string[]): Promise<Pin | null> {
   const qs = queries.map(s => s.trim()).filter((s, i, a) => s && a.indexOf(s) === i);
@@ -278,7 +328,7 @@ function LocationRow({ pin, busy, onFind }: { pin: Pin | null; busy: boolean; on
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 16px", minHeight: 44 }}>
       <div style={{ flex: 1, minWidth: 0, fontSize: 13, color: pin ? T.text : T.textSecondary, lineHeight: 1.4 }}>
-        {busy ? "Finding the address…" : pin ? <>📍 {pin.label}</> : "Pin is set automatically from the address when you save."}
+        {busy ? "Finding the address…" : pin ? <>📍 {pin.label}</> : "Paste a Google Maps link above for an exact pin, or one is found from the address when you save."}
       </div>
       {pin && !busy && (
         <a href={`https://www.google.com/maps?q=${pin.lat},${pin.lng}`} target="_blank" rel="noreferrer" style={{ fontSize: 13, color: T.gold, textDecoration: "none", flexShrink: 0 }}>Check</a>
@@ -314,7 +364,8 @@ function GalleryForm({ initial, onSave, onCancel }: { initial: Gallery; onSave: 
       <FieldGroup label="Gallery Info">
         <Field label="Name" value={g.name} onChange={f("name")} />
         <Field label="Area" value={g.area} onChange={f("area")} placeholder="Lodi Colony" />
-        <Field label="Address" value={g.address} onChange={v => { f("address")(v); setPin(null); }} placeholder="Full address" />
+        <MapLinkRow onPin={setPin} />
+        <Field label="Address" value={g.address} onChange={v => { f("address")(v); setPin(p => p?.src === "link" ? p : null); }} placeholder="Full address" />
         <LocationRow pin={pin} busy={busy} onFind={find} />
       </FieldGroup>
       <FieldGroup label="Contact">
@@ -379,7 +430,8 @@ function ShowForm({ initial, onSave, onCancel }: { initial: Show; onSave: (s: Sh
         <Field label="Instagram" value={sh.instagram} onChange={f("instagram")} placeholder="@gallery" />
       </FieldGroup>
       <FieldGroup label="Location">
-        <Field label="Address" value={sh.address} onChange={v => { f("address")(v); setPin(null); }} placeholder="Full address with city" />
+        <MapLinkRow onPin={setPin} />
+        <Field label="Address" value={sh.address} onChange={v => { f("address")(v); setPin(p => p?.src === "link" ? p : null); }} placeholder="Full address with city" />
         <LocationRow pin={pin} busy={busy} onFind={find} />
       </FieldGroup>
       <FieldGroup label="Artists & Medium">
